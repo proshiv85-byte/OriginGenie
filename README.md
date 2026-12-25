@@ -61,6 +61,8 @@ SurfaceFlinger moves a hidden stand-in, and the launcher draws the app's capture
   used. `SheetTest` compares them with the measurements.
 - The shape depends on how far the window has come since it was let go, not on its size.
 - `FramePool` books every frame for a refresh of its own, one later than usual, so none is dropped.
+  A buffer SurfaceFlinger returns without a fence rests for 40 ms before it is drawn again: with two
+  windows on screen the panel may still be reading it. That flashed on the panel but not in recordings.
 - When an animation is interrupted, `GenieSession` keeps its picture and shape until the next one takes
   over. An app reopened mid-close goes on from there, still bent towards its icon.
 - The icon is drawn into the bent window, and the launcher's own flying copy is held back meanwhile.

@@ -76,6 +76,8 @@ internal class GenieSession(
     /** Whether the leash is below [stage] already. */
     private var hosted = false
     private var leaving = false
+    /** Faded out completely; nothing needs drawing any more. */
+    @Volatile private var invisible = false
     private var turned = false
     private var shifted = false
     /** The launcher stopped the animation and moves the window itself, usually to start another. */
@@ -177,6 +179,7 @@ internal class GenieSession(
         turned = true
         if (leaving) {
             leaving = false
+            invisible = false
             covering = false
         }
     }
@@ -233,7 +236,7 @@ internal class GenieSession(
             }
             yieldToPage()
             if (covering) icon?.keepHidden()
-            if (rest(landed, now)) {
+            if (rest(landed, now) || invisible) {
                 choreographer?.postVsyncCallback(this)
                 return
             }
@@ -322,6 +325,7 @@ internal class GenieSession(
         synchronized(lock) {
             if (ended || !leaving) return
             SurfaceControl.Transaction().setAlpha(overlay, step.toFloat() / FADE_STEPS).apply()
+            if (step == 0) invisible = true
         }
         if (step > 0) render.postDelayed({ fade(step - 1) }, FADE_STEP_MS)
     }
@@ -341,6 +345,7 @@ internal class GenieSession(
         if (ended || stock || leaving || !shifted || track.opening || track.openness > ICON_SIZED) return@synchronized
         leaving = true
         SurfaceControl.Transaction().setAlpha(overlay, 0f).apply()
+        invisible = true
     }
 
     private fun rested() {
@@ -516,7 +521,7 @@ internal class GenieSession(
         }
         finish()
         releaseOverlay()
-        render.postDelayed({ reap(FORGET) }, REAP_MS)
+        render.postDelayed({ reap(handedOver = true) }, REAP_MS)
     }
 
     private fun finish() = render.post {
@@ -550,7 +555,7 @@ internal class GenieSession(
             linger = icon != null && !stock && interrupted == null && !track.opening && !held
             previous?.vanish(t)
             previous = null
-            if (!linger) t.reparent(overlay, null)
+            if (!linger && overlay.isValid) t.reparent(overlay, null)
             if (!hide) t.reparent(holder, null).reparent(proxy, null)
             t.apply()
         }
@@ -568,6 +573,9 @@ internal class GenieSession(
             frames.close()
             shader = null
             paint.shader = null
+            // It keeps its last picture, a whole screen of memory, for as long as it exists. The rest
+            // of the layers may have to wait for the launcher's garbage collector.
+            render.postDelayed(overlay::release, RELEASE_MS)
         }
     }
 
@@ -575,14 +583,15 @@ internal class GenieSession(
      * The anchor may go only after the launcher let go of the leash it carries. When another app opens
      * before a closing one has landed, the launcher leaves that to the garbage collector, which can't
      * do it while this waits. The system has long taken the hidden app out of its leash by [FORGET].
+     * With [handedOver], the next session has the app, and nothing here is visible any more.
      */
-    private fun reap(waited: Int = 1) {
-        if (leash.isValid && (track.opening || waited < FORGET)) {
+    private fun reap(waited: Int = 1, handedOver: Boolean = false) {
+        if (!handedOver && leash.isValid && (track.opening || waited < FORGET)) {
             render.postDelayed({ reap(waited + 1) }, REAP_MS)
             return
         }
         SurfaceControl.Transaction().reparent(anchor, null).apply()
-        for (layer in listOf(overlay, stage, holder, proxy, anchor)) layer.release()
+        for (layer in listOf(stage, holder, proxy, anchor)) layer.release()
     }
 
     private fun host(t: SurfaceControl.Transaction, window: SurfaceControl) {
@@ -623,6 +632,8 @@ internal class GenieSession(
         private const val FADE_STEP_MS = 8L
         private const val SETTLE_NS = 400_000_000L
         private const val REAP_MS = 3000L
+        /** The panel may still be showing it, and a frame may still be on its way. */
+        private const val RELEASE_MS = 200L
         private const val FORGET = 4
 
         private val render by lazy {

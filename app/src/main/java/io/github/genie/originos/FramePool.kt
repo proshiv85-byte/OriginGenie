@@ -38,9 +38,10 @@ internal class FramePool(
         @Volatile var drawing = false
         @Volatile var shown = false
         var released: SyncFence? = null
+        var restsUntil = 0L
 
         fun free(): Boolean {
-            if (drawing || shown) return false
+            if (drawing || shown || SystemClock.uptimeMillis() < restsUntil) return false
             val fence = released ?: return true
             if (fence.isValid && fence.signalTime == SyncFence.SIGNAL_TIME_PENDING) return false
             fence.close()
@@ -67,8 +68,10 @@ internal class FramePool(
      */
     fun draw(content: (Canvas) -> Unit, vsync: Long, with: (SurfaceControl.Transaction) -> Boolean): Boolean {
         if (closed) return false
-        val slot = slots.firstOrNull(Slot::free)
-            ?: if (slots.size < COUNT) (take(width, height) ?: Slot(width, height)).also(slots::add) else return false
+        // The one that has been free the longest: drawn slots go to the end.
+        val slot = slots.firstOrNull(Slot::free)?.also { slots.remove(it) }
+            ?: if (slots.size < COUNT) take(width, height) ?: Slot(width, height) else return false
+        slots += slot
         val canvas = slot.node.beginRecording()
         try {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -103,6 +106,10 @@ internal class FramePool(
     private fun released(slot: Slot, fence: SyncFence) {
         slot.shown = false
         slot.released = fence
+        // With two windows on screen, SurfaceFlinger often gives only one of them a fence. The other's
+        // buffer may still be on its way to the panel, and drawing into it now would flash there, but
+        // not in a screen recording.
+        if (!fence.isValid) slot.restsUntil = SystemClock.uptimeMillis() + REST_MS
         if (closed) finish()
     }
 
@@ -133,6 +140,7 @@ internal class FramePool(
     private companion object {
         const val COUNT = 5
         const val KEEP_MS = 5000L
+        const val REST_MS = 40L
         const val GIVE_UP_MS = 2000L
 
         /** Used on the one handler all pools share. */
