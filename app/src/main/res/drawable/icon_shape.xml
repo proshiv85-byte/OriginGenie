@@ -1,0 +1,6 @@
+<!-- A window on its way into an icon at the lower left. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF1A1A1A"
+        android:pathData="M36,30 H74 C78,30 80,32.5 79.4,36 C76.5,54 57,56 55,74.5 C54.7,77 53.4,78 51,78 H43.5 C41,78 39.6,76.6 39.4,74 C38,58 33.5,50 31.4,36 C30.9,32.5 32.6,30 36,30 Z" />
+</vector>
