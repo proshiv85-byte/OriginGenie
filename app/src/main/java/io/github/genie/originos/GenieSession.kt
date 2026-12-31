@@ -16,7 +16,9 @@ import android.os.IBinder
 import android.os.Process
 import android.view.Choreographer
 import android.view.SurfaceControl
+import java.lang.reflect.Method
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -37,6 +39,13 @@ import kotlin.math.roundToInt
  *
  * The holder is hidden only once the overlay has frames on screen, so any failure leaves the
  * stock animation in view.
+ *
+ * An app can be used while it still opens. Android gives touches only to a window that is at least half
+ * opaque and has nothing of another app on top. So the holder is made visible again once the window is
+ * easy to hit, below the overlay, as close to the drawn page as a real window can get and nowhere wider
+ * than it. The overlay, which only shows that same window, is a trusted one: the launcher may do that.
+ * A picture is always a little behind a window that is being scrolled, though. As soon as the sheet is
+ * straight, the holder has exactly its shape, and the picture goes.
  */
 internal class GenieSession(
     private val root: SurfaceControl,
@@ -75,6 +84,13 @@ internal class GenieSession(
     private var stock = false
     /** Whether the leash is below [stage] already. */
     private var hosted = false
+    /** The real window is behind its picture, and gets the touches. */
+    private var usable = false
+    /** The picture is gone, and the real window is what the user sees. Only its place needs to be set. */
+    @Volatile private var live = false
+    /** Counts frames, as those that need no drawing may overtake the last ones that do. */
+    private var newest = 0
+    private var placed = 0
     private var leaving = false
     /** Faded out completely; nothing needs drawing any more. */
     @Volatile private var invisible = false
@@ -112,6 +128,8 @@ internal class GenieSession(
     private var caught = 0.0
     private var startOfDrag: RectF? = null
     private val outline = Path()
+    /** Presenter only. */
+    private val place = Matrix()
     private val page = RuntimeShader(Sheet.SHADER)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -135,6 +153,16 @@ internal class GenieSession(
             abs(start.width() - at.width()) < SAME)
     }
 
+    /**
+     * Whether an opening app is what the user sees at this point of the screen. False as soon as the
+     * stock animation is back or the window is on its way home, so that no touch is lost for longer.
+     */
+    fun covers(x: Float, y: Float) = synchronized(lock) {
+        val covers = !ended && !stock && !held && covering && track.opening && (track.openness > SEEMS_OPEN || sheet.covers(x, y))
+        if (covers) Log.i("A touch on the opening app reached the home screen: openness=${track.openness} usable=$usable app=$seen")
+        covers
+    }
+
     /** Call before [attach]. */
     fun takeOver(other: GenieSession) { previous = other }
 
@@ -148,9 +176,11 @@ internal class GenieSession(
         t.setLayer(holder, 0).setVisibility(holder, true).setVisibility(stage, true)
             .setAlpha(holder, if (track.opening && icon != null || previous != null) 0f else 1f)
         t.setLayer(overlay, 1).setAlpha(overlay, 0f).setVisibility(overlay, true)
+        setTrusted?.invoke(t, overlay, true)
         // A closing app stays where it is until the first frame replaces it: the launcher's window
         // is still hidden when the animation starts, and would take the app off the screen with it.
         if (track.opening) host(t, leash) else render.post { grab() }
+        previous?.cover(t)
         t.apply()
         // The launcher takes its icon away right after this, often before the first frame of the
         // animation is drawn. Ours has to be in place by then.
@@ -241,7 +271,8 @@ internal class GenieSession(
                 return
             }
             // An opening app is still drawing itself, so its pixels have to be refreshed.
-            if (recapture || opening && ticks % REFRESH_TICKS == 0) grab()
+            // Once it can be scrolled it is as often as possible, until the picture is gone.
+            if (recapture || opening && (usable && !live || ticks % REFRESH_TICKS == 0)) grab()
             if (shader != null || opening && icon != null) draw(openness, opening, seconds, booked(data))
             else if (++misses > MAX_MISSES) {
                 Log.i("Stock animation kept: window can't be captured")
@@ -407,12 +438,34 @@ internal class GenieSession(
             if (other != null) sheet.continueFrom(other.sheet.shape(), if (opening) REOPEN else TURN)
         }
         val style = config.style(opening)
-        sheet.update(track, geometry, style.bend, iconRadius, fullRadius, if (drawing) seconds else 0.0, style.stretch, config.corners)
+        // [covers] looks at it from the launcher's main thread.
+        val area = synchronized(lock) {
+            sheet.update(track, geometry, style.bend, iconRadius, fullRadius, if (drawing) seconds else 0.0, style.stretch, config.corners)
+            if (opening) sheet.straighten(openness)
+            if (opening && openness > USABLE && shader != null) sheet.area() else null
+        }
         if (vsync != NO_VSYNC) drawing = true
-        paint(cover(openness, opening, seconds), if (icon != null) 1f else visibility(openness), vsync)
+        if (live && area != null) return move(area, vsync)
+        paint(cover(openness, opening, seconds), if (icon != null) 1f else visibility(openness), vsync, area)
     }
 
-    private fun paint(covered: Float, opacity: Float, vsync: Long) {
+    /** A frame of the real window. The picture below it needs none: hidden, its buffers would soon run out. */
+    private fun move(area: Sheet.Area, vsync: Long) {
+        val number = ++newest
+        presenter.post {
+            synchronized(lock) {
+                if (ended || stock || held || !live || !track.opening) return@synchronized
+                val t = SurfaceControl.Transaction()
+                admit(t, area, number)
+                if (vsync >= 0) t.setFrameTimeline(vsync)
+                t.apply()
+            }
+        }
+    }
+
+    /** With [area], the real window goes there, behind the picture. */
+    private fun paint(covered: Float, opacity: Float, vsync: Long, area: Sheet.Area? = null) {
+        val number = ++newest
         frames.draw({ canvas ->
             outline.rewind()
             sheet.outline { x, y -> if (outline.isEmpty) outline.moveTo(x, y) else outline.lineTo(x, y) }
@@ -432,7 +485,7 @@ internal class GenieSession(
             }
             icon?.draw(canvas, outline, (sheet.x(sheet.left, .5f) + sheet.x(sheet.right, .5f)) / 2,
                 (sheet.top + sheet.bottom) / 2, iconSize(), covered)
-        }, vsync, ::show)
+        }, vsync) { t -> show(t, area, number) }
     }
 
     /** An app's icon stands on its plate when it opens, and shrinks with the window when it closes. */
@@ -442,7 +495,7 @@ internal class GenieSession(
     }
 
     /** The first frame replaces the stock picture in one transaction: no gap and no double image. */
-    private fun show(t: SurfaceControl.Transaction): Boolean = synchronized(lock) {
+    private fun show(t: SurfaceControl.Transaction, area: Sheet.Area?, number: Int): Boolean = synchronized(lock) {
         if (ended || stock) return false
         if (!hosted) host(t, leash)
         drawn++
@@ -451,11 +504,48 @@ internal class GenieSession(
             icon?.showOriginal(false)
             covering = true
         }
+        if (area != null && track.opening && !held && setMatrix != null && setTrusted != null) admit(t, area, number) else if (usable) dismiss(t, if (held) anchor else proxy)
         previous?.let { other ->
             previous = null
             other.vanish(t)
         }
         true
+    }
+
+    /** Puts the real window right behind its picture, where it gets the touches, or in its place. */
+    private fun admit(t: SurfaceControl.Transaction, area: Sheet.Area, number: Int) {
+        if (number < placed) return
+        placed = number
+        if (!usable) {
+            Log.i("The app takes touches: openness=${track.openness}")
+            t.reparent(holder, anchor).setAlpha(holder, 1f)
+        }
+        usable = true
+        if (area.straight && !live) {
+            live = true
+            t.setAlpha(overlay, 0f)
+        }
+        val across = area.rect.width() / geometry.width
+        val down = area.rect.height() / geometry.height
+        place.setValues(floatArrayOf(
+            across, area.lean / geometry.height, area.rect.left + area.shift(0f),
+            0f, down, area.rect.top,
+            0f, 0f, 1f))
+        setMatrix?.invoke(t, holder, place, FloatArray(9))
+        t.setCrop(holder, if (live) Rect(0, 0, geometry.width, geometry.height)
+            else Rect(ceil((area.before + MARGIN) / across).toInt(), ceil(MARGIN / down).toInt(),
+                geometry.width - ceil((area.after + MARGIN) / across).toInt(), geometry.height - ceil(MARGIN / down).toInt()))
+        setCornerRadius.invoke(t, holder, area.radius / minOf(across, down))
+    }
+
+    /** Back to the picture alone. Hides the real window, from touches too, and returns the holder to [parent]. */
+    private fun dismiss(t: SurfaceControl.Transaction, parent: SurfaceControl) {
+        if (live) t.setAlpha(overlay, 1f)
+        live = false
+        usable = false
+        t.reparent(holder, parent).setAlpha(holder, 0f)
+            .setPosition(holder, 0f, 0f).setScale(holder, 1f, 1f).setCrop(holder, null)
+        setCornerRadius.invoke(t, holder, 0f)
     }
 
     /** The icon's opacity. A reversal changes what it should be, so it gets there in a few frames. */
@@ -471,7 +561,9 @@ internal class GenieSession(
         synchronized(lock) {
             if (ended || stock) return
             stock = true
-            val t = SurfaceControl.Transaction().setAlpha(holder, 1f).reparent(overlay, null)
+            val t = SurfaceControl.Transaction()
+            if (usable) dismiss(t, proxy)
+            t.setAlpha(holder, 1f).reparent(overlay, null)
             previous?.vanish(t)
             previous = null
             if (!hosted) host(t, leash)
@@ -491,8 +583,16 @@ internal class GenieSession(
         if (ended || stock || held || leaving || !covering || icon == null || at == null || !leash.isValid) return false
         held = true
         val t = SurfaceControl.Transaction()
-        // Out of SurfaceFlinger's hands, and still hidden.
-        t.reparent(holder, anchor).setAlpha(holder, 0f).reparent(proxy, null)
+        // Out of SurfaceFlinger's hands, and still hidden. If the picture is gone, the window stays until
+        // the next one is drawn.
+        val visible = live
+        dismiss(t, anchor)
+        if (visible) {
+            t.setAlpha(holder, 1f).setAlpha(overlay, 0f)
+            live = true
+            usable = true
+        }
+        t.reparent(proxy, null)
         host(t, leash)
         pose(t, leash, at.first, at.second)
         t.apply()
@@ -510,6 +610,11 @@ internal class GenieSession(
     fun cropped(height: Int) {
         val at = dragged ?: return
         if (held) dragged = RectF(at.left, at.top, at.right, at.top + height * at.width() / geometry.width)
+    }
+
+    /** The next session takes the window away, and counts on the picture here until it has its own. */
+    private fun cover(t: SurfaceControl.Transaction) = synchronized(lock) {
+        if (!ended && !stock && live) dismiss(t, anchor)
     }
 
     /** The next session's first frame is on its way with [t]; the leash is there already, or gone. */
@@ -544,6 +649,7 @@ internal class GenieSession(
             // that. After closing it is hidden by the holder, until the system takes it back.
             val hide = at == null && !track.opening && !held && leash.isValid
             if (hide) {
+                if (usable) dismiss(t, proxy)
                 host(t, leash)
                 t.setAlpha(holder, 0f)
             } else if (leash.isValid) {
@@ -622,6 +728,12 @@ internal class GenieSession(
         private const val FLATTEN = .12f
         private const val SAME = 60f
         private const val REST = .002f
+        /** From here on an opening app looks open, and what is left of the home screen around it is no target. */
+        private const val SEEMS_OPEN = .9f
+        /** And from here on it is straight enough for a touch to hit what is drawn there. */
+        private const val USABLE = .85f
+        /** How far the real window stays inside its picture, in pixels. */
+        private const val MARGIN = 3f
         private const val FADE = .035
         private const val REFRESH_TICKS = 4
         private const val MAX_MISSES = 20
@@ -645,6 +757,20 @@ internal class GenieSession(
         private val setCornerRadius by lazy {
             SurfaceControl.Transaction::class.java.getMethod(
                 "setCornerRadius", SurfaceControl::class.java, Float::class.javaPrimitiveType)
+        }
+
+        /** Null on a build without it; an app then has to wait for its touches. */
+        private val setMatrix: Method? by lazy {
+            runCatching {
+                SurfaceControl.Transaction::class.java.getMethod("setMatrix", SurfaceControl::class.java, Matrix::class.java, FloatArray::class.java)
+            }.onFailure { Log.e("Apps can't be used while they open on this build", it) }.getOrNull()
+        }
+
+        /** Null on a build without it, like [setMatrix]. */
+        private val setTrusted: Method? by lazy {
+            runCatching {
+                SurfaceControl.Transaction::class.java.getMethod("setTrustedOverlay", SurfaceControl::class.java, Boolean::class.javaPrimitiveType)
+            }.onFailure { Log.e("Apps can't be used while they open on this build", it) }.getOrNull()
         }
 
         private val isSameSurface by lazy {

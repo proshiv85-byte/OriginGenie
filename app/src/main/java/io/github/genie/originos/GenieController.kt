@@ -126,6 +126,9 @@ internal class GenieController(
         }
     }
 
+    /** Whether a touch here, which the home screen was given, is meant for the app that is opening above it. */
+    fun covers(x: Float, y: Float) = synchronized(sessions) { sessions.lastOrNull() }?.covers(x, y) == true
+
     val waits get() = waiting != null
 
     /** The launcher moves [surface] itself, as it does while a finger drags the window. */

@@ -4,6 +4,7 @@
     <string name="description">Genie app open/close animation for the OriginOS 7 launcher</string>
     <string-array name="scope">
         <item>com.bbk.launcher2</item>
+        <item>com.android.systemui</item>
     </string-array>
 
     <string name="title">OriginGenie</string>
@@ -18,13 +19,18 @@
     <string name="closing">Closing an app</string>
     <string name="bend_closing">Use when closing</string>
     <string name="both">Window</string>
+    <string name="minimizing">Minimizing a small window</string>
+    <string name="bend_minimizing">Use when minimizing</string>
+    <string name="restoring">Restoring a small window</string>
+    <string name="bend_restoring">Use when restoring</string>
+    <string name="window_hint">Small windows at the side of the screen need this module turned on in LSPosed for System UI too, and a restart of the phone.</string>
     <string name="speed">Speed</string>
     <string name="bend">Bend</string>
     <string name="stretch">Stretch</string>
     <string name="lift">Height after a flick</string>
     <string name="corners">Rounded corners</string>
     <string name="percent">%1$d%%</string>
-    <string name="hint" formatted="false">Changes apply the next time you open or close an app. The dot on each slider marks 100%.</string>
+    <string name="hint" formatted="false">Changes apply the next time an app or a small window moves. The dot on each slider marks 100%.</string>
     <string name="preview">Preview of the animation</string>
     <string name="disconnected">The launcher can\'t read these settings yet. Turn this module on in LSPosed for the system launcher, then open this screen again.</string>
 </resources>

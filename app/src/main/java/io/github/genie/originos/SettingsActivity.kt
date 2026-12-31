@@ -69,6 +69,12 @@ class SettingsActivity : Activity() {
         Setting.CLOSE_STRETCH -> config.close.stretch
         Setting.LIFT -> config.lift
         Setting.CORNERS -> config.corners
+        Setting.MINIMIZE_SPEED -> config.minimize.speed
+        Setting.MINIMIZE_BEND -> config.minimize.bend
+        Setting.MINIMIZE_STRETCH -> config.minimize.stretch
+        Setting.RESTORE_SPEED -> config.restore.speed
+        Setting.RESTORE_BEND -> config.restore.bend
+        Setting.RESTORE_STRETCH -> config.restore.stretch
     }).roundToInt()
 
     private fun with(setting: Setting, percent: Int): Config {
@@ -82,12 +88,19 @@ class SettingsActivity : Activity() {
             Setting.CLOSE_STRETCH -> config.copy(close = config.close.copy(stretch = v))
             Setting.LIFT -> config.copy(lift = v)
             Setting.CORNERS -> config.copy(corners = v)
+            Setting.MINIMIZE_SPEED -> config.copy(minimize = config.minimize.copy(speed = v))
+            Setting.MINIMIZE_BEND -> config.copy(minimize = config.minimize.copy(bend = v))
+            Setting.MINIMIZE_STRETCH -> config.copy(minimize = config.minimize.copy(stretch = v))
+            Setting.RESTORE_SPEED -> config.copy(restore = config.restore.copy(speed = v))
+            Setting.RESTORE_BEND -> config.copy(restore = config.restore.copy(bend = v))
+            Setting.RESTORE_STRETCH -> config.copy(restore = config.restore.copy(stretch = v))
         }
     }
 
     private fun store() {
         val edit = stored.edit()
         edit.putBoolean(Config.ON, config.on).putBoolean(Config.OPEN_ON, config.open.on).putBoolean(Config.CLOSE_ON, config.close.on)
+            .putBoolean(Config.MINIMIZE_ON, config.minimize.on).putBoolean(Config.RESTORE_ON, config.restore.on)
         for (setting in Setting.entries) edit.putInt(setting.key, value(setting))
         edit.apply()
     }
@@ -121,11 +134,11 @@ class SettingsActivity : Activity() {
         if (!connected) list.addView(group().apply { addView(text(R.string.disconnected, 15f, palette.text).apply { setPadding(dp(INSET), dp(14), dp(INSET), dp(14)) }) },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         list.addView(group().apply {
-            addView(switch(R.string.genie, { config.on }) { change(config.copy(on = it)); preview.play(true) })
+            addView(switch(R.string.genie, { config.on }) { change(config.copy(on = it)); preview.play(Part.OPEN) })
         })
         list.addView(caption(R.string.opening))
         list.addView(group().apply {
-            addView(switch(R.string.bend_opening, { config.open.on }) { change(config.copy(open = config.open.copy(on = it))); preview.play(true) })
+            addView(switch(R.string.bend_opening, { config.open.on }) { change(config.copy(open = config.open.copy(on = it))); preview.play(Part.OPEN) })
             for ((name, setting) in listOf(R.string.speed to Setting.OPEN_SPEED, R.string.bend to Setting.OPEN_BEND, R.string.stretch to Setting.OPEN_STRETCH)) {
                 addView(line(INSET))
                 addView(slider(name, setting))
@@ -133,7 +146,7 @@ class SettingsActivity : Activity() {
         })
         list.addView(caption(R.string.closing))
         list.addView(group().apply {
-            addView(switch(R.string.bend_closing, { config.close.on }) { change(config.copy(close = config.close.copy(on = it))); preview.play(false) })
+            addView(switch(R.string.bend_closing, { config.close.on }) { change(config.copy(close = config.close.copy(on = it))); preview.play(Part.CLOSE) })
             for ((name, setting) in listOf(R.string.speed to Setting.CLOSE_SPEED, R.string.bend to Setting.CLOSE_BEND, R.string.stretch to Setting.CLOSE_STRETCH,
                 R.string.lift to Setting.LIFT)) {
                 addView(line(INSET))
@@ -142,6 +155,23 @@ class SettingsActivity : Activity() {
         })
         list.addView(caption(R.string.both))
         list.addView(group().apply { addView(slider(R.string.corners, Setting.CORNERS)) })
+        list.addView(caption(R.string.minimizing))
+        list.addView(group().apply {
+            addView(switch(R.string.bend_minimizing, { config.minimize.on }) { change(config.copy(minimize = config.minimize.copy(on = it))); preview.play(Part.MINIMIZE) })
+            for ((name, setting) in listOf(R.string.speed to Setting.MINIMIZE_SPEED, R.string.bend to Setting.MINIMIZE_BEND, R.string.stretch to Setting.MINIMIZE_STRETCH)) {
+                addView(line(INSET))
+                addView(slider(name, setting))
+            }
+        })
+        list.addView(caption(R.string.restoring))
+        list.addView(group().apply {
+            addView(switch(R.string.bend_restoring, { config.restore.on }) { change(config.copy(restore = config.restore.copy(on = it))); preview.play(Part.RESTORE) })
+            for ((name, setting) in listOf(R.string.speed to Setting.RESTORE_SPEED, R.string.bend to Setting.RESTORE_BEND, R.string.stretch to Setting.RESTORE_STRETCH)) {
+                addView(line(INSET))
+                addView(slider(name, setting))
+            }
+        })
+        list.addView(text(R.string.window_hint, 13f, palette.quiet).apply { setPadding(dp(4), dp(12), dp(4), 0) })
         list.addView(text(R.string.hint, 13f, palette.quiet).apply { setPadding(dp(4), dp(12), dp(4), dp(12)) })
 
         root.addView(object : ScrollView(this) {
@@ -158,7 +188,7 @@ class SettingsActivity : Activity() {
             }
             addView(list)
         }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        preview.load { if (!played) preview.play(true); played = true }
+        preview.load { if (!played) preview.play(Part.OPEN); played = true }
         return root
     }
 
@@ -171,11 +201,12 @@ class SettingsActivity : Activity() {
                 gravity = Gravity.CENTER
                 background = touch()
                 setOnClickListener {
-                    change(preset.copy(on = config.on, open = preset.open.copy(on = config.open.on), close = preset.close.copy(on = config.close.on)))
-                    preview.play(true)
+                    change(preset.copy(on = config.on, open = preset.open.copy(on = config.open.on), close = preset.close.copy(on = config.close.on),
+                        minimize = preset.close.copy(on = config.minimize.on), restore = preset.open.copy(on = config.restore.on)))
+                    preview.play(Part.OPEN)
                 }
                 refreshers += {
-                    isSelected = Setting.entries.all { value(it) == value(it, preset) }
+                    isSelected = Setting.entries.all { value(it) == value(it, preset.copy(minimize = preset.close, restore = preset.open)) }
                     setTextColor(if (isSelected) palette.accent else palette.quiet)
                     typeface = if (isSelected) MEDIUM else Typeface.DEFAULT
                 }
@@ -188,17 +219,16 @@ class SettingsActivity : Activity() {
         val bar = Slider(this, palette, (100 - setting.range.first).toFloat() / (setting.range.last - setting.range.first))
         bar.max = (setting.range.last - setting.range.first) / STEP
         bar.contentDescription = getString(name)
-        val opening = setting.key.startsWith("open")
         // Speed and height only show in motion.
-        val shape = setting !in listOf(Setting.OPEN_SPEED, Setting.CLOSE_SPEED, Setting.LIFT)
+        val shape = setting !in listOf(Setting.OPEN_SPEED, Setting.CLOSE_SPEED, Setting.MINIMIZE_SPEED, Setting.RESTORE_SPEED, Setting.LIFT)
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(view: SeekBar, progress: Int, byUser: Boolean) {
                 if (!byUser) return
                 change(with(setting, setting.range.first + progress * STEP))
-                if (shape) preview.hold(opening)
+                if (shape) preview.hold(setting.part)
             }
-            override fun onStartTrackingTouch(view: SeekBar) { if (shape) preview.hold(opening) }
-            override fun onStopTrackingTouch(view: SeekBar) = preview.play(opening)
+            override fun onStartTrackingTouch(view: SeekBar) { if (shape) preview.hold(setting.part) }
+            override fun onStopTrackingTouch(view: SeekBar) = preview.play(setting.part)
         })
         val all = column().apply {
             setPadding(0, dp(13), 0, dp(6))
@@ -215,7 +245,12 @@ class SettingsActivity : Activity() {
             bar.progress = ((now - setting.range.first) / STEP.toFloat()).roundToInt()
             number.text = getString(R.string.percent, now)
             bar.stateDescription = number.text
-            val on = config.on && when { opening -> config.open.on; setting == Setting.CORNERS -> true; else -> config.close.on }
+            val on = config.on && (setting == Setting.CORNERS || when (setting.part) {
+                Part.OPEN -> config.open.on
+                Part.CLOSE -> config.close.on
+                Part.MINIMIZE -> config.minimize.on
+                Part.RESTORE -> config.restore.on
+            })
             bar.isEnabled = on
             all.alpha = if (on) 1f else .4f
         }
