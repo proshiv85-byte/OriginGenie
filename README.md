@@ -23,6 +23,11 @@ If nothing changes, look in LSPosed's log for `GenieOriginOS: Installed 17 hooks
 
 To undo it, disable the module and restart the launcher.
 
+Small windows can fold into the bubble at the side of the screen in the same way. This is off by default, as
+that animation belongs to System UI: turn on either direction in the settings, where each has its own speed,
+bend and stretch, add `com.android.systemui` to the scope, and reboot. After any error there the module leaves
+System UI's own animation alone until the next restart.
+
 ## Tuning
 
 Open **OriginGenie** from the home screen, or the module's settings in LSPosed. The preview runs
@@ -72,7 +77,7 @@ SurfaceFlinger moves a hidden stand-in, and the launcher draws the app's capture
   the opening window are dropped, so they can't start an icon below it.
 - A picture of an app can't keep up with a finger. The last few pixels of bend therefore go between 95 and
   98.5 % of the way, and from there on the real window is shown in its place, so scrolling is smooth.
-- Widgets, split screen, landscape, floating windows and secure apps keep the stock animation.
+- Widgets, split screen, landscape, floating windows that open from an icon and secure apps keep the stock animation.
 
 ## Build and test
 

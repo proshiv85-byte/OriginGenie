@@ -25,7 +25,7 @@ import kotlin.math.hypot
 @SuppressLint("ViewConstructor")
 internal class Preview(context: Context, dark: Boolean, private val config: () -> Config) :
     View(context), Choreographer.FrameCallback {
-    private enum class Phase { HOME, OPENING, APP, CLOSING, HELD }
+    private enum class Phase { HOME, OPENING, APP, CLOSING, HELD, SIDE, SIDE_HELD }
 
     /** The home screen without its wallpaper, and the icon that opens. */
     private var home: Bitmap? = null
@@ -39,6 +39,10 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
     private var geometry = WindowGeometry(W, H, RectF(place))
     private var sheet = Sheet()
     private var page: BitmapShader? = null
+    /** A small window next to its bubble, in place of the app. */
+    private val side = SideSheet(WINDOW, BUBBLE, SMALL_RADIUS, SMALL_RADIUS)
+    private var restoring = false
+    private var size = 1f
     private var since = 0.0
     private var last = 0L
     private var ticking = false
@@ -46,6 +50,7 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
     private val screen = Path().apply { addRoundRect(0f, 0f, W.toFloat(), H.toFloat(), RADIUS, RADIUS, Path.Direction.CW) }
     private val outline = Path()
     private val shader = RuntimeShader(Sheet.SHADER)
+    private val sideways = RuntimeShader(SideSheet.SHADER)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val picture = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val source = Home(context, dark)
@@ -103,10 +108,27 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
     }
 
     /** Plays this direction; an app that opens is closed again. */
-    fun play(opening: Boolean) = start(if (opening) Phase.OPENING else Phase.CLOSING)
+    fun play(part: Part) = when (part) {
+        Part.OPEN -> start(Phase.OPENING)
+        Part.CLOSE -> start(Phase.CLOSING)
+        Part.MINIMIZE, Part.RESTORE -> {
+            restoring = part == Part.RESTORE
+            page = snapshot()
+            start(Phase.SIDE)
+        }
+    }
 
     /** Keeps the window halfway, to show what a setting does to its shape. */
-    fun hold(opening: Boolean) {
+    fun hold(part: Part) {
+        if (part == Part.MINIMIZE || part == Part.RESTORE) {
+            restoring = part == Part.RESTORE
+            if (phase != Phase.SIDE_HELD) page = snapshot()
+            phase = Phase.SIDE_HELD
+            fold(HALFWAY)
+            invalidate()
+            return
+        }
+        val opening = part == Part.OPEN
         if (phase != Phase.HELD || motion?.opening != opening) {
             launch(opening)
             phase = Phase.HELD
@@ -119,6 +141,7 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
     private fun start(to: Phase) {
         phase = to
         since = 0.0
+        if (to == Phase.SIDE) fold(if (restoring) 0f else 1f)
         if (to == Phase.OPENING || to == Phase.CLOSING) {
             launch(to == Phase.OPENING)
             shape(0.0)
@@ -151,6 +174,14 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
     /** Without the genie the window stays a rectangle. */
     private fun style(now: Config, opening: Boolean) = now.style(opening).let { if (now.on && it.on) it else FLAT }
 
+    private fun small() = config().let { now -> now.window(restoring).let { if (now.on && it.on) it else FLAT } }
+
+    private fun fold(openness: Float) {
+        val style = small()
+        size = openness
+        side.update(openness, style.bend, style.stretch)
+    }
+
     private fun shape(seconds: Double) {
         val motion = motion ?: return
         val now = config()
@@ -180,7 +211,13 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
         since += seconds
         val motion = motion
         when (phase) {
-            Phase.HOME, Phase.HELD -> { ticking = false; return }
+            Phase.HOME, Phase.HELD, Phase.SIDE_HELD -> { ticking = false; return }
+            Phase.SIDE -> {
+                // Both ends stay for a moment, or there would be nothing to recognize.
+                val speed = small().speed
+                fold(SideCurve.openness(((since - BEFORE) * 1000).toFloat(), restoring, speed))
+                if (since > BEFORE + SideCurve.DURATION / 1000 / speed + PAUSE) start(Phase.HOME)
+            }
             Phase.APP -> if (since > PAUSE) start(Phase.CLOSING)
             else -> if (motion != null) {
                 motion.advance(-1f, seconds)
@@ -218,7 +255,8 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
             canvas.drawBitmap(it, null, RectF(W / 2f - x, H / 2f - y, W / 2f + x, H / 2f + y), picture.also { paint -> paint.shader = null; paint.alpha = 255 })
         }
         // In its own picture the preview is at rest.
-        val away = phase != Phase.HOME && canvas.isHardwareAccelerated
+        val small = phase == Phase.SIDE || phase == Phase.SIDE_HELD
+        val away = phase != Phase.HOME && !small && canvas.isHardwareAccelerated
         home?.let {
             canvas.save()
             // The icon that opened has left its place.
@@ -226,6 +264,7 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
             canvas.drawBitmap(it, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), picture.also { paint -> paint.shader = null; paint.alpha = 255 })
             canvas.restore()
         }
+        if (small && canvas.isHardwareAccelerated) drawSmall(canvas)
         if (!away) return
         val motion = motion ?: return
         val page = page ?: return
@@ -256,6 +295,32 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
             picture.also { it.shader = null; it.alpha = covered })
     }
 
+    /** As [BubbleSession] does it. The window shows the upper part of the settings screen. */
+    private fun drawSmall(canvas: Canvas) {
+        val page = page ?: return
+        outline.rewind()
+        side.outline { x, y -> if (outline.isEmpty) outline.moveTo(x, y) else outline.lineTo(x, y) }
+        outline.close()
+        sideways.setInputShader("page", page)
+        sideways.setFloatUniform("size", W.toFloat(), W * WINDOW.height() / WINDOW.width())
+        sideways.setFloatUniform("span", side.far, side.near)
+        sideways.setFloatUniform("ramp", side.start, side.lead)
+        sideways.setFloatUniform("rows", WINDOW.top, WINDOW.bottom, BUBBLE.top, BUBBLE.bottom)
+        canvas.drawPath(outline, picture.also { it.shader = sideways; it.alpha = 255 })
+        val covered = (255 * SideSheet.cover(size)).toInt()
+        val icon = icon ?: return
+        if (covered == 0) return
+        fill.color = SideSheet.PLATE_COLOR
+        fill.alpha = covered
+        canvas.drawPath(outline, fill)
+        val x = side.near - BUBBLE.width() / 2 - SMALL_SHIFT
+        canvas.save()
+        canvas.clipPath(outline)
+        canvas.drawBitmap(icon, null, RectF(x - SMALL_ICON / 2, BUBBLE.centerY() - SMALL_ICON / 2, x + SMALL_ICON / 2, BUBBLE.centerY() + SMALL_ICON / 2),
+            picture.also { it.shader = null; it.alpha = covered })
+        canvas.restore()
+    }
+
     /** Opens from the icon that was touched. */
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -269,7 +334,7 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
 
     override fun performClick(): Boolean {
         super.performClick()
-        play(true)
+        play(Part.OPEN)
         return true
     }
 
@@ -281,6 +346,15 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
         /** In window pixels, as the launcher counts it. */
         const val ICON_RADIUS = 578f
         const val PAUSE = .6
+        const val BEFORE = .35
+        /** A small window and its bubble, as recorded. */
+        val WINDOW = RectF(180f, 684f, 1260f, 2484f)
+        val BUBBLE = RectF(1230f, 1486f, 1524f, 1682f)
+        const val SMALL_RADIUS = 60f
+        const val SMALL_ICON = 144f
+        const val SMALL_SHIFT = 60f
+        /** Where the shape shows best. */
+        const val HALFWAY = .35f
         /** A quick swipe up, as recorded. */
         const val FLICK_UP = -1259f
         const val FLICK_WIDTH = -9726f

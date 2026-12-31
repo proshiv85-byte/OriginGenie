@@ -19,24 +19,54 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam
 
 class HookEntry : IXposedHookLoadPackage {
     override fun handleLoadPackage(param: LoadPackageParam) {
-        if (param.packageName != LAUNCHER || param.processName != LAUNCHER) return
+        val launcher = param.packageName == LAUNCHER && param.processName == LAUNCHER
+        val system = param.packageName == SYSTEM && param.processName == SYSTEM
+        if (!launcher && !system) return
         val hooks = ArrayList<XC_MethodHook.Unhook>()
         Log.copy = { XposedBridge.log("${Log.TAG}: $it") }
         try {
-            install(LauncherContract(param.classLoader), hooks)
+            if (launcher) install(LauncherContract(param.classLoader), hooks) else install(BubbleContract(param.classLoader), hooks)
             Log.i("Installed ${hooks.size} hooks")
         } catch (error: Throwable) {
             hooks.forEach { it.unhook() }
-            Log.e("This launcher build isn't supported, nothing was changed", error)
+            Log.e("This ${if (launcher) "launcher" else "System UI"} build isn't supported, nothing was changed", error)
         }
     }
 
-    private fun install(contract: LauncherContract, hooks: MutableList<XC_MethodHook.Unhook>) {
+    private fun settings(): () -> Config? {
         val stored = XSharedPreferences(MODULE, Config.FILE)
-        val controller = GenieController(contract, {
+        return {
             if (stored.hasFileChanged()) stored.reload()
             Config.active(stored)
+        }
+    }
+
+    /** Small windows, in System UI. Does nothing there unless it is turned on. */
+    private fun install(contract: BubbleContract, hooks: MutableList<XC_MethodHook.Unhook>) {
+        val controller = BubbleController(contract, settings())
+        hooks += XposedBridge.hookMethod(contract.animate, object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) = guarded { controller.entering(p.args[1], p.args[4]) }
+            override fun afterHookedMethod(p: MethodHookParam) = guarded { controller.left() }
         })
+        hooks += XposedBridge.hookMethod(contract.attach, object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) = guarded { controller.attaching(p.thisObject, p.args) }
+        })
+        hooks += XposedBridge.hookMethod(contract.apply, object : XC_MethodHook() {
+            override fun beforeHookedMethod(p: MethodHookParam) = guarded {
+                val ms = p.args[2] as Long
+                p.setObjectExtra(PENDING, ms)
+                p.args[2] = controller.time(p.thisObject, ms)
+            }
+            override fun afterHookedMethod(p: MethodHookParam) = guarded {
+                val ms = p.getObjectExtra(PENDING) as? Long ?: return@guarded
+                if (!p.hasThrowable()) controller.applied(p.thisObject, p.args[0] as SurfaceControl.Transaction, ms)
+            }
+        })
+        hooks += after(contract.detach) { p -> controller.detached(p.thisObject) }
+    }
+
+    private fun install(contract: LauncherContract, hooks: MutableList<XC_MethodHook.Unhook>) {
+        val controller = GenieController(contract, settings())
         for (method in contract.starts) hooks += XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) = guarded {
                 p.setObjectExtra(PENDING, controller.beforeStart(p.args[0]))
@@ -139,6 +169,7 @@ class HookEntry : IXposedHookLoadPackage {
 
     private companion object {
         const val LAUNCHER = "com.bbk.launcher2"
+        const val SYSTEM = "com.android.systemui"
         const val MODULE = "io.github.genie.originos"
         const val PENDING = "genie"
         const val FINISHED = 1
