@@ -156,6 +156,7 @@ internal class Preview(context: Context, dark: Boolean, private val config: () -
         val now = config()
         val style = style(now, motion.opening)
         sheet.update(motion, geometry, style.bend, ICON_RADIUS, RADIUS, seconds, style.stretch, now.corners)
+        if (motion.opening) sheet.straighten(motion.openness)
     }
 
     /** The settings screen as it is now. The preview on it shows the home screen. */

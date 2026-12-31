@@ -7,6 +7,10 @@ import android.graphics.Rect
 import android.view.SurfaceControl
 import android.graphics.RectF
 import android.os.IBinder
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XSharedPreferences
@@ -77,6 +81,12 @@ class HookEntry : IXposedHookLoadPackage {
                 if (controller.waits) controller.cropped(p.args[0] as SurfaceControl, p.args[1] as Rect?)
             }
         }
+        // The animation works without it, so it may fail.
+        runCatching {
+            val touch = Class.forName("com.android.internal.policy.DecorView")
+                .getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java)
+            hooks += XposedBridge.hookMethod(touch, TouchGuard(controller))
+        }.onFailure { Log.e("Icons below an opening app can still be tapped", it) }
         // Only for the preview in the settings, so it may fail.
         runCatching {
             hooks += after(Instrumentation::class.java.getMethod("callApplicationOnCreate", Application::class.java)) { p ->
@@ -90,6 +100,27 @@ class HookEntry : IXposedHookLoadPackage {
                 if (p.args[0] == FINISHED || p.args[0] == CLEARED) controller.ended(p.thisObject as IBinder)
             }
         })
+    }
+
+    /**
+     * An opening app gets the touches on it itself, but not before it is easy to hit. Until then a
+     * tap on it would start whatever icon is below, so such a gesture is dropped as a whole. One that
+     * starts at the bottom edge is left alone: it may be a swipe home.
+     */
+    private inner class TouchGuard(private val controller: GenieController) : XC_MethodHook() {
+        /** Main thread only. */
+        private var dropping = false
+
+        override fun beforeHookedMethod(p: MethodHookParam) = guarded {
+            val window = p.thisObject as View
+            if ((window.layoutParams as? WindowManager.LayoutParams)?.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION) return@guarded
+            val event = p.args[0] as MotionEvent
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val edge = window.rootWindowInsets?.getInsets(WindowInsets.Type.mandatorySystemGestures())?.bottom ?: 0
+                dropping = event.y < window.height - edge && controller.covers(event.rawX, event.rawY)
+            }
+            if (dropping) p.result = true
+        }
     }
 
     private fun after(method: java.lang.reflect.Method, block: (XC_MethodHook.MethodHookParam) -> Unit) =

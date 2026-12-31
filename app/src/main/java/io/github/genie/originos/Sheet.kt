@@ -112,6 +112,76 @@ internal class Sheet {
     fun x(edge: FloatArray, row: Float) = edge[0] + row * (edge[1] + row * (edge[2] + row * edge[3]))
     fun width(row: Float) = x(right, row) - x(left, row)
 
+    /** Whether the sheet is over a point of the screen. Its corners count as square. */
+    fun covers(across: Float, down: Float): Boolean {
+        if (down < top || down > bottom || bottom <= top) return false
+        val row = (down - top) / (bottom - top)
+        return across >= x(left, row) && across <= x(right, row)
+    }
+
+    /**
+     * A leaning rectangle, the only shape a real window can take: [rect] is its place at half height, and
+     * its bottom is [lean] further right than its top. With [before] cut off on the left and [after] on
+     * the right, it is nowhere wider than the sheet.
+     */
+    class Area(val rect: RectF, val lean: Float, val before: Float, val after: Float, val radius: Float) {
+        /** The sheet has this very shape. */
+        val straight = before < .5f && after < .5f
+
+        fun shift(row: Float) = lean * (row - .5f)
+    }
+
+    /** The one that comes closest to where the page is drawn. */
+    fun area(): Area {
+        var from = 0f
+        var to = 0f
+        var lean = 0f
+        var spread = 0f
+        for (i in 0..ROWS) {
+            val row = i.toFloat() / ROWS
+            val l = x(left, row)
+            val r = x(right, row)
+            from += l / (ROWS + 1); to += r / (ROWS + 1)
+            lean += (row - .5f) * (l + r) / 2
+            spread += (row - .5f) * (row - .5f)
+        }
+        lean /= spread
+        var before = 0f
+        var after = 0f
+        for (i in 0..ROWS) {
+            val row = i.toFloat() / ROWS
+            val shift = lean * (row - .5f)
+            before = maxOf(before, x(left, row) - from - shift)
+            after = maxOf(after, to + shift - x(right, row))
+        }
+        return Area(RectF(from, top, maxOf(to, from + 1), bottom), lean, before, after, radius)
+    }
+
+    /**
+     * Takes the last bit of bend out of an opening window. From [STRAIGHT] on it has exactly the shape of
+     * its [area], and the real window can take over. The closest shape would pull some of the edges back
+     * while the window still grows, and one that holds the sheet would be far off, so it is in between.
+     */
+    fun straighten(openness: Float) {
+        val part = Curves.ease((openness - BENT) / (STRAIGHT - BENT))
+        if (part <= 0f) return
+        val area = area()
+        var before = 0f
+        var after = 0f
+        for (i in 0..ROWS) {
+            val row = i.toFloat() / ROWS
+            before = maxOf(before, area.rect.left + area.shift(row) - x(left, row))
+            after = maxOf(after, x(right, row) - area.rect.right - area.shift(row))
+        }
+        fun line(edge: FloatArray, middle: Float) {
+            val straight = floatArrayOf(middle - area.lean / 2, area.lean, 0f, 0f)
+            for (i in 0..3) edge[i] += (straight[i] - edge[i]) * part
+        }
+        line(left, area.rect.left - before / 2)
+        line(right, area.rect.right + after / 2)
+        squeeze *= 1 - part
+    }
+
     /** Walks around the sheet with [point], corners included. */
     fun outline(point: (Float, Float) -> Unit) {
         val height = bottom - top
@@ -151,6 +221,11 @@ internal class Sheet {
     }
 
     companion object {
+        private const val ROWS = 16
+        /** An opening window is bent as measured up to here. */
+        private const val BENT = .95f
+        /** What is left by then is a few pixels, and gone from here on. */
+        const val STRAIGHT = .985f
         private const val ARC = 12
         private const val SIDE = 24
 

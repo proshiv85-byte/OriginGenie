@@ -39,6 +39,70 @@ class SheetTest {
         }
     }
 
+    @Test fun aTouchHitsTheBentWindowOnly() {
+        for (icon in listOf(low, high)) play(icon, true) { sheet, openness ->
+            for (row in listOf(.02f, .3f, .5f, .7f, .98f)) {
+                val y = sheet.top + row * (sheet.bottom - sheet.top)
+                val left = sheet.x(sheet.left, row)
+                val right = sheet.x(sheet.right, row)
+                assertTrue("inside at $openness", sheet.covers((left + right) / 2, y) && sheet.covers(left + 2, y) && sheet.covers(right - 2, y))
+                assertTrue("beside at $openness", !sheet.covers(left - 2, y) && !sheet.covers(right + 2, y))
+            }
+            val middle = sheet.x(sheet.left, .5f) + sheet.width(.5f) / 2
+            assertTrue("above and below at $openness", !sheet.covers(middle, sheet.top - 2) && !sheet.covers(middle, sheet.bottom + 2))
+        }
+    }
+
+    /** The app gets its touches through a real window behind the sheet: near the drawn page, and not to be seen. */
+    @Test fun theRealWindowIsHiddenRightBehindTheSheet() {
+        var checked = 0
+        for (icon in listOf(low, high)) play(icon, true) { sheet, openness ->
+            if (openness < .85f) return@play
+            sheet.straighten(openness)
+            // In parts of the page's width.
+            val off = if (openness > .97f) .02f else if (openness > .9f) .05f else .07f
+            val area = sheet.area()
+            assertEquals(sheet.top, area.rect.top, .01f)
+            assertEquals(sheet.bottom, area.rect.bottom, .01f)
+            for (i in 0..50) {
+                val row = i / 50f
+                val left = area.rect.left + area.shift(row)
+                val right = area.rect.right + area.shift(row)
+                assertEquals("left at $openness", sheet.x(sheet.left, row), left, 1440 * off)
+                assertEquals("right at $openness", sheet.x(sheet.right, row), right, 1440 * off)
+                // The session keeps another 3 px away.
+                assertTrue("sticks out on the left at $openness", left + area.before > sheet.x(sheet.left, row) - 1.5f)
+                assertTrue("sticks out on the right at $openness", right - area.after < sheet.x(sheet.right, row) + 1.5f)
+            }
+            checked++
+        }
+        assertTrue("only $checked frames compared", checked > 100)
+    }
+
+    /** The real window takes over from its picture, which must not be seen. */
+    @Test fun theLastBitOfBendGoesUnnoticed() {
+        for (icon in listOf(low, high)) {
+            var last: FloatArray? = null
+            var straight = 0
+            play(icon, true) { sheet, openness ->
+                fun edges() = FloatArray(22) { if (it < 11) -sheet.x(sheet.left, it / 10f) else sheet.x(sheet.right, (it - 11) / 10f) }
+                val bent = edges()
+                val shape = sheet.shape()
+                sheet.straighten(openness)
+                val now = edges()
+                if (openness < .95f) assertTrue("changed at $openness", shape.contentEquals(sheet.shape()))
+                for (i in now.indices) assertEquals("edge $i at $openness", bent[i], now[i], 1440 * .025f)
+                last?.let { before -> for (i in now.indices) if (openness > .9f) assertTrue("edge $i went back at $openness", now[i] > before[i] - 3f) }
+                last = now
+                if (openness >= Sheet.STRAIGHT) {
+                    assertTrue("still bent at $openness", sheet.area().straight)
+                    straight++
+                }
+            }
+            assertTrue("only $straight frames compared", straight > 50)
+        }
+    }
+
     @Test fun openingMatchesTheRecording() = matches(play(low, true),
         floatArrayOf(.424f, .783f, .555f, .35f, .24f), floatArrayOf(.323f, .795f, .65f, .475f, .34f),
         floatArrayOf(.242f, .817f, .745f, .585f, .46f), floatArrayOf(.164f, .854f, .835f, .71f, .60f))
